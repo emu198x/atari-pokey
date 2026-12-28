@@ -1273,15 +1273,14 @@ impl Pokey {
         byte
     }
 
-    /// Compute per-channel output levels and return (mixed_total, [ch0, ch1, ch2, ch3]).
-    ///
-    /// The mixed total is the same value that `mix()` produces. Per-channel
-    /// values are normalised to 0.0..1.0 (each channel's max is 15/15 = 1.0).
-    fn mix_with_channels(&self) -> (f32, [f32; 4]) {
-        let mut total: u8 = 0;
-        let mut per_channel = [0.0f32; 4];
-        for (i, ch) in self.channels.iter().enumerate() {
-            let output = if ch.volume_only() {
+    /// What each channel is putting out now, from 0 to 15, before they are
+    /// mixed. A caller that resamples or mutes channels itself reads this
+    /// after each [`Self::tick_chip`], and needn't call [`Self::sample_tick`].
+    #[must_use]
+    pub fn channel_levels(&self) -> [u8; 4] {
+        std::array::from_fn(|i| {
+            let ch = &self.channels[i];
+            if ch.volume_only() {
                 // Volume-only mode: output = volume value directly.
                 ch.volume()
             } else {
@@ -1310,14 +1309,23 @@ impl Pokey {
                 };
 
                 if hp_active { ch.volume() } else { 0 }
-            };
-            per_channel[i] = f32::from(output) / 15.0;
-            total = total.saturating_add(output);
-        }
+            }
+        })
+    }
 
+    /// Compute per-channel output levels and return (mixed_total, [ch0, ch1, ch2, ch3]).
+    ///
+    /// The mixed total is the same value that `mix()` produces. Per-channel
+    /// values are normalised to 0.0..1.0 (each channel's max is 15/15 = 1.0).
+    fn mix_with_channels(&self) -> (f32, [f32; 4]) {
+        let levels = self.channel_levels();
         // Max possible = 60 (4 channels x 15). Normalise to 0.0..1.0.
         // The DC-blocking filter will centre around zero.
-        (f32::from(total) / 60.0, per_channel)
+        let total: u8 = levels.iter().sum();
+        (
+            f32::from(total) / 60.0,
+            levels.map(|level| f32::from(level) / 15.0),
+        )
     }
 
     /// Mix all four channels into a single sample value.
