@@ -166,20 +166,16 @@ const AUDCTL_15KHZ: u8 = 0x01;
 // Polynomial counter tables (precomputed)
 // ---------------------------------------------------------------------------
 
-/// Build a polynomial counter lookup table.
-///
-/// The LFSR uses `feedback = bit(tap_high) XOR bit(tap_low)`, shifting
-/// right with feedback entering the MSB.
-fn build_poly_table(bits: u32, tap_high: u32, tap_low: u32) -> Vec<u8> {
-    let period = (1u32 << bits) - 1;
-    let mut table = Vec::with_capacity(period as usize);
-    let mut lfsr: u32 = (1 << bits) - 1; // seed with all ones
-    for _ in 0..period {
-        table.push((lfsr & 1) as u8);
-        let feedback = ((lfsr >> tap_high) ^ (lfsr >> tap_low)) & 1;
-        lfsr = (lfsr >> 1) | (feedback << (bits - 1));
-    }
-    table
+/// The 4-bit counter's output, from the end of initialisation. Avery Lee,
+/// *Altirra Hardware Reference Manual*, section 5.5, which also gives the next
+/// one.
+const POLY4_PATTERN: [u8; POLY4_PERIOD as usize] = *b"000011101100101";
+/// The 5-bit counter's.
+const POLY5_PATTERN: [u8; POLY5_PERIOD as usize] = *b"0000011100100010101111011010011";
+
+/// A pattern's digits as bits.
+fn bits(pattern: &[u8]) -> Vec<u8> {
+    pattern.iter().map(|digit| digit - b'0').collect()
 }
 
 /// Long POKEY polynomial output, following Altirra's hardware-checked
@@ -431,8 +427,8 @@ impl Pokey {
             pot_counter: [0; NUM_POTS],
             pot_scanning: false,
             pot_line_counter: 0,
-            poly4_table: build_poly_table(4, 3, 2),
-            poly5_table: build_poly_table(5, 4, 2),
+            poly4_table: bits(&POLY4_PATTERN),
+            poly5_table: bits(&POLY5_PATTERN),
             poly9_table: build_long_poly_table(9),
             poly17_table: build_long_poly_table(17),
             poly_counter: 0,
