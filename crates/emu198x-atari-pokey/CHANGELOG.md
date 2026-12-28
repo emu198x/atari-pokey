@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/emu198x/atari-pokey/compare/emu198x-atari-pokey-v0.1.2...emu198x-atari-pokey-v0.1.3) - 2026-12-28
+
+### Added
+
+- read each channel's own level
+
 ## [0.1.2] - 2026-11-30
 
 ### Changed
