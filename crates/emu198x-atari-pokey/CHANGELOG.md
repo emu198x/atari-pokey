@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/emu198x/atari-pokey/compare/emu198x-atari-pokey-v0.1.4...emu198x-atari-pokey-v0.1.5) - 2027-01-02
+
+### Fixed
+
+- count paddle scans as the chip does in every mode
+
 ## [0.1.4](https://github.com/emu198x/atari-pokey/compare/emu198x-atari-pokey-v0.1.3...emu198x-atari-pokey-v0.1.4) - 2026-12-28
 
 ### Fixed
