@@ -63,9 +63,6 @@ mod noise_tests;
 /// Output sample rate (Hz).
 const SAMPLE_RATE: u32 = 48_000;
 
-/// Maximum pot counter value.
-const POT_MAX: u8 = 228;
-
 /// Number of potentiometer inputs.
 const NUM_POTS: usize = 8;
 
@@ -253,6 +250,7 @@ impl Channel {
 }
 
 mod keyboard;
+mod pots;
 
 // ---------------------------------------------------------------------------
 // POKEY
@@ -324,20 +322,7 @@ pub struct Pokey {
     kbcode: u8,
 
     // -- Potentiometers --
-    /// Target pot values set externally (0-228).
-    pot_target: [u8; NUM_POTS],
-
-    /// Latched pot values (readable at POT0-POT7).
-    pot_value: [u8; NUM_POTS],
-
-    /// Pot scan counters (0-228).
-    pot_counter: [u8; NUM_POTS],
-
-    /// Pot scan active (started by POTGO write).
-    pot_scanning: bool,
-
-    /// CPU cycle counter for pot scan timing (one increment per scan line).
-    pot_line_counter: u16,
+    pots: pots::PotScan,
 
     // -- Polynomial counters --
     poly4_table: Vec<u8>,
@@ -422,11 +407,7 @@ impl Pokey {
             serial_in_clock_phase: false,
             kbcode: 0,
             keyboard: None,
-            pot_target: [0; NUM_POTS],
-            pot_value: [0; NUM_POTS],
-            pot_counter: [0; NUM_POTS],
-            pot_scanning: false,
-            pot_line_counter: 0,
+            pots: pots::PotScan::new(),
             poly4_table: bits(&POLY4_PATTERN),
             poly5_table: bits(&POLY5_PATTERN),
             poly9_table: build_long_poly_table(9),
@@ -474,13 +455,9 @@ impl Pokey {
             self.random_init_clocks = self.random_init_clocks.saturating_add(1).min(11);
         }
 
-        // Pot scan: one increment per scan line (114 CPU cycles).
-        if self.pot_scanning {
-            self.pot_line_counter += 1;
-            if self.pot_line_counter >= DIVIDER_15KHZ {
-                self.pot_line_counter = 0;
-                self.tick_pot_scan();
-            }
+        if self.pots.awake(self.skctl) {
+            let line = pots::line_clock(self.poly_counter);
+            self.pots.tick(self.skctl, line);
         }
 
         // Base clock divider for 64 kHz / 15 kHz channels.
@@ -543,22 +520,15 @@ impl Pokey {
     #[must_use]
     pub fn read(&self, addr: u8) -> u8 {
         match addr & 0x0F {
-            // POT0-POT7: latched pot values.
-            0x00..=0x07 => self.pot_value[(addr & 0x07) as usize],
+            // POT0-POT7: the running count, or where each input stopped it.
+            0x00..=0x07 => {
+                let line_next = pots::line_clock(self.poly_counter.wrapping_add(1));
+                self.pots
+                    .read(usize::from(addr & 0x07), self.skctl, line_next)
+            }
 
             // ALLPOT: pot scan status (0 = scan complete for that pot).
-            0x08 => {
-                if !self.pot_scanning {
-                    return 0x00; // All done.
-                }
-                let mut status = 0u8;
-                for i in 0..NUM_POTS {
-                    if self.pot_counter[i] < self.pot_target[i] {
-                        status |= 1 << i;
-                    }
-                }
-                status
-            }
+            0x08 => self.pots.below(),
 
             // KBCODE: keyboard scan code.
             0x09 => self.kbcode,
@@ -659,14 +629,7 @@ impl Pokey {
             }
 
             // POTGO: start pot scan.
-            0x0B => {
-                self.pot_scanning = true;
-                self.pot_line_counter = 0;
-                for i in 0..NUM_POTS {
-                    self.pot_counter[i] = 0;
-                    self.pot_value[i] = POT_MAX;
-                }
-            }
+            0x0B => self.pots.start(),
 
             // $0C: unused write address.
             0x0C => {}
@@ -705,6 +668,7 @@ impl Pokey {
                 if let Some(scan) = &mut self.keyboard {
                     scan.write_control(self.skctl, value, &mut self.skstat);
                 }
+                self.pots.write_control(self.skctl, value);
                 self.skctl = value;
                 if value & 0x03 == 0 {
                     self.serial_out_bits = 0;
@@ -744,22 +708,28 @@ impl Pokey {
         self.buffer.len()
     }
 
-    /// Set a potentiometer target value (index 0-7, value 0-228).
+    /// Set where a potentiometer is turned to (index 0-7, value 0-228).
     ///
-    /// The pot scanner will latch this value during the next POTGO scan.
+    /// The value is the count a program reads from POT0-POT7 once a scan
+    /// started with POTGO has passed it: the scan lines the input takes to
+    /// charge. 228 is an input that never does, with nothing plugged in or
+    /// held to ground, and is what every input starts as. SKCTL has to be out
+    /// of initialisation mode for a scan to count.
+    ///
     /// For the Atari 5200: index 0/1 = controller 1 X/Y,
     /// index 2/3 = controller 2 X/Y.
     pub fn set_pot(&mut self, index: u8, value: u8) {
-        if (index as usize) < NUM_POTS {
-            self.pot_target[index as usize] = value.min(POT_MAX);
+        if usize::from(index) < NUM_POTS {
+            self.pots
+                .set_target(usize::from(index), value.min(pots::POT_MAX));
         }
     }
 
-    /// Read the current pot target value for observation.
+    /// Where a potentiometer is turned to, as given to [`Self::set_pot`].
     #[must_use]
     pub fn pot(&self, index: u8) -> u8 {
-        if (index as usize) < NUM_POTS {
-            self.pot_target[index as usize]
+        if usize::from(index) < NUM_POTS {
+            self.pots.target(usize::from(index))
         } else {
             0
         }
@@ -904,9 +874,7 @@ impl Pokey {
         // Base divider
         data.extend_from_slice(&self.base_divider.to_le_bytes());
         // Pot state
-        data.extend_from_slice(&self.pot_target);
-        data.extend_from_slice(&self.pot_value);
-        data.push(u8::from(self.pot_scanning));
+        data.extend_from_slice(&self.pots.encode());
         if let Some(scan) = &self.keyboard {
             data.extend_from_slice(b"KSC1");
             data.extend_from_slice(&scan.encode());
@@ -968,12 +936,10 @@ impl Pokey {
         p += 4;
         self.base_divider = u16::from_le_bytes([data[p], data[p + 1]]);
         p += 2;
-        self.pot_target.copy_from_slice(&data[p..p + 8]);
-        p += 8;
-        self.pot_value.copy_from_slice(&data[p..p + 8]);
-        p += 8;
-        self.pot_scanning = data[p] != 0;
-        p += 1;
+        let mut pots = [0; 17];
+        pots.copy_from_slice(&data[p..p + 17]);
+        self.pots = pots::PotScan::decode(&pots);
+        p += 17;
         if keyboard.is_some() {
             p += 14;
         }
@@ -1368,26 +1334,6 @@ impl Pokey {
         } else {
             let idx = (self.poly_counter as usize) % (POLY17_PERIOD as usize);
             self.poly17_table[idx] != 0
-        }
-    }
-
-    /// Advance the pot scanner by one scan line.
-    fn tick_pot_scan(&mut self) {
-        let mut all_done = true;
-        for i in 0..NUM_POTS {
-            if self.pot_counter[i] < self.pot_target[i] {
-                self.pot_counter[i] += 1;
-                if self.pot_counter[i] < self.pot_target[i] {
-                    all_done = false;
-                } else {
-                    // This pot has reached its target — latch the value.
-                    self.pot_value[i] = self.pot_counter[i];
-                }
-            }
-        }
-        // If all pots reached their targets (or exceeded POT_MAX), stop scanning.
-        if all_done {
-            self.pot_scanning = false;
         }
     }
 }
@@ -1812,14 +1758,15 @@ mod tests {
 
         // Set pot 0 target to 100.
         pokey.set_pot(0, 100);
+        pokey.write(0x0F, 3); // SKCTL: leave initialisation mode
         // Start pot scan.
         pokey.write(0x0B, 0); // POTGO
 
         // ALLPOT should indicate pot 0 is still scanning.
         assert_ne!(pokey.read(0x08) & 0x01, 0, "Pot 0 should still be scanning");
 
-        // Tick enough for the scan to complete (100 scan lines * 114 cycles each).
-        for _ in 0..(100 * u32::from(DIVIDER_15KHZ)) {
+        // Tick until pot 0 has charged (100 scan lines * 114 cycles each).
+        for _ in 0..(101 * u32::from(DIVIDER_15KHZ)) {
             pokey.tick();
         }
 

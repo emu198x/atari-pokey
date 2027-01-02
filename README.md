@@ -22,7 +22,9 @@ only wants the sound need not drive the keyboard or serial side.
   crate adds a DC-blocking filter to the mono mix.
 - **Timers and interrupts:** the timer IRQs, IRQEN and IRQST.
 - **Potentiometers:** POTGO and the POT0-7 and ALLPOT registers, driven by
-  target values the machine sets.
+  target values the machine sets. Slow and fast scans, reads while the
+  counter is running, the clock held by initialisation mode, and the charge
+  a restarted scan keeps.
 - **Keyboard:** KBCODE, SKSTAT, and a physical keyboard scanner.
 - **Serial:** SEROUT, SERIN and SKCTL, enough to drive an SIO bus.
 - **Random numbers:** the RANDOM register.
@@ -67,6 +69,7 @@ not an independent measurement of hardware.
 | Area | Checked against |
 |---|---|
 | Timer periods, including the extra clocks at the direct chip clock | Frozen output of Altirra's `RecomputeTimerPeriod`, recorded in `timer-periods.txt`; *Altirra Hardware Reference Manual*, p105 |
+| Pot scan | *Altirra Hardware Reference Manual*, § 5.9, and a frozen capture of every clock of 28 scans from unchanged Altirra, in `pot-scan.txt` |
 | Keyboard scanner | Frozen event captures from unchanged Altirra, in `keyboard-scan.csv`. The test header says these are implementation precedent, not an independent hardware capture. The code also cites the *Atari CX5200 Field Service Manual* (Rev. 4, 1983) for the circuit |
 | Output inversion with the high-pass filter disabled | *Altirra Hardware Reference Manual*, p108 |
 | Poly-5 gating of the audio clock | *Altirra Hardware Reference Manual*, pp106-107 |
@@ -80,8 +83,8 @@ No test here compares the crate with a recording from a real Atari.
 Every Emu198x chip shares one issue tracker, in the
 [emulator's repository](https://github.com/emu198x/emu198x/issues?q=is%3Aissue%20is%3Aopen%20label%3Achip%3Aatari-pokey),
 where this chip's issues carry the `chip:atari-pokey` label. This list was
-last checked against it on 10 December 2026. Both issues below were last
-edited on 27 October 2026, and I have not re-run their probes.
+last checked against it on 10 December 2026. I have not re-run the probes
+for the issue below, which was last edited on 27 October 2026.
 
 - **Active high-pass filter timing.** The issue reports that the filter is
   not yet qualified and lists faults: all its synchronized active-filter
@@ -92,11 +95,6 @@ edited on 27 October 2026, and I have not re-run their probes.
   does not preset the audio flip-flops; and whole-clock output cannot
   represent the half-cycle pulses the manual describes.
   ([emu198x#192](https://github.com/emu198x/emu198x/issues/192))
-- **The pot scanner works a scan line at a time.** It ignores the fast-pot
-  setting and the suspension of the slow clock during initialisation. POT
-  reads return the final latch during conversion instead of the live
-  counter, and restarting a scan does not shorten the count.
-  ([emu198x#191](https://github.com/emu198x/emu198x/issues/191))
 
 ## Uncertainties
 
@@ -111,16 +109,18 @@ These are places where I don't know that the crate is right.
   inputs, but the issue records that polynomial tap and reset phases,
   timer-to-audio propagation and CPU write phase are not established.
   ([emu198x#192](https://github.com/emu198x/emu198x/issues/192))
-- **Pot calibration.** The reference runs behind #191 assume fresh,
-  discharged, high-resistance inputs. Analogue calibration and the physical
-  SKCTL write phase are not established.
+- **Pot calibration.** Which knob angle gives which count, and the exact
+  clock on which an SKCTL write reaches the scanner, are not established.
   ([emu198x#191](https://github.com/emu198x/emu198x/issues/191))
 
 ## Not modelled
 
-- **Fast-pot mode.** The title of
-  [emu198x#191](https://github.com/emu198x/emu198x/issues/191) says it is
-  not modelled. The source counts the pot scan one step per scan line.
+- **The pots' analogue side.** An input is the number of scan lines its
+  capacitor takes to charge from empty. An input that changes position
+  during a scan is judged as if it had always been there, capacitors empty at
+  once instead of over about 100 clocks, and an input with nothing plugged
+  in behaves like one held to ground.
+  ([emu198x#191](https://github.com/emu198x/emu198x/issues/191))
 
 ## Reporting a difference from real hardware
 
